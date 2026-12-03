@@ -187,6 +187,23 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
     textureContexts.pushAsReady(textureContext!)
   }
 
+  public func skip() {
+    EAGLContext.setCurrent(context)
+    defer {
+      OpenGLESHelpers.checkError("skip")
+      EAGLContext.setCurrent(nil)
+    }
+
+    var skipRendering: Int32 = 1
+    withUnsafeMutablePointer(to: &skipRendering) { skipPtr in
+      var params: [mpv_render_param] = [
+        mpv_render_param(type: MPV_RENDER_PARAM_SKIP_RENDERING, data: skipPtr),
+        mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil),
+      ]
+      mpv_render_context_render(renderContext, &params)
+    }
+  }
+
   static private func getProcAddress(
     _ ctx: UnsafeMutableRawPointer?,
     _ name: UnsafePointer<Int8>?

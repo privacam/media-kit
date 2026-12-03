@@ -739,11 +739,14 @@ final VideoController player = VideoController(
     enableHardwareAcceleration: true,      // default: true
     width: 640,                            // default: null
     height: 480,                           // default: null
+    frameIntervalMs: 200,                  // default: null (iOS & macOS)
     // The in-code comments is best place to know more about these options:
     // https://github.com/media-kit/media-kit/blob/main/media_kit_video/lib/src/video_controller/video_controller.dart
   ),
 );
 ```
+
+On iOS & macOS, `frameIntervalMs` caps how often new frames of the video reach Flutter, e.g. `200` for at most 5 frames per second. This is meant for screens showing many small videos at once (a grid of previews), where every new frame of every video otherwise triggers a redraw of the whole screen. Frames arriving between two ticks are consumed without being rendered, and all controllers sharing the same interval are rendered together on one tick, costing one redraw per tick. The first frame and every resize are shown immediately. Decoding still happens at the stream's own rate. Other platforms ignore the option.
 
 ### Capture screenshot
 

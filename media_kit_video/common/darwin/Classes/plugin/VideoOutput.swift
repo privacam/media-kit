@@ -38,6 +38,11 @@ public class VideoOutput: NSObject {
   private var textureId: Int64 = -1
   private var currentSize: CGSize = CGSize.zero
   private var disposed: Bool = false
+  // Frame pacing (`frameInterval`): touched on the worker thread only.
+  private let frameInterval: TimeInterval?
+  private var hasRendered: Bool = false
+  private var pending: Bool = false
+  private var joinedTicker: Bool = false
 
   init(
     handle: Int64,
@@ -52,6 +57,7 @@ public class VideoOutput: NSObject {
     width = configuration.width
     height = configuration.height
     enableHardwareAcceleration = configuration.enableHardwareAcceleration
+    frameInterval = configuration.frameInterval
     self.registry = registry
     self.textureUpdateCallback = textureUpdateCallback
 
@@ -157,8 +163,10 @@ public class VideoOutput: NSObject {
       return
     }
 
+    var resized = false
     if currentSize != size {
       currentSize = size
+      resized = true
 
       texture.resize(size)
       DispatchQueue.main.sync { [weak self] in
@@ -172,12 +180,52 @@ public class VideoOutput: NSObject {
       return
     }
 
+    // Paced: after the first frame and while the size holds, take the frame
+    // without drawing it; the shared tick draws the newest one.
+    if let interval = frameInterval, hasRendered, !resized {
+      texture.skip()
+      pending = true
+      if !joinedTicker {
+        joinedTicker = true
+        DispatchQueue.main.async { [weak self] in
+          guard let that = self else { return }
+          FrameTicker.forInterval(interval).add(that)
+        }
+      }
+      return
+    }
+
     texture.render(size)
+    hasRendered = true
+    pending = false
     DispatchQueue.main.sync { [weak self] in
       guard let that = self else { return }
       // Textures must be marked as available from the main thread
       that.registry.textureFrameAvailable(that.textureId)
     }
+  }
+
+  // Called by the tick: draws the newest skipped frame on the worker thread,
+  // then reports whether it drew one. Flutter is told on the main thread, by
+  // the tick, for every output at once.
+  fileprivate func renderPending(_ done: @escaping (Bool) -> Void) {
+    worker.enqueue {
+      if self.disposed || !self.pending || self.currentSize == .zero {
+        done(false)
+        return
+      }
+      self.pending = false
+      self.texture.render(self.currentSize)
+      done(true)
+    }
+  }
+
+  // Must be run on the main thread
+  fileprivate func markFrameAvailable() {
+    if disposed || textureId < 0 {
+      return
+    }
+    registry.textureFrameAvailable(textureId)
   }
 
     private var videoSize: CGSize {
@@ -198,5 +246,102 @@ public class VideoOutput: NSObject {
                                       ? params.dh
                                       : params.dw))
         )
+  }
+}
+
+// One main-thread timer per interval, shared by every output paced at that
+// interval, so their frames reach Flutter together and cost one redraw per tick
+// instead of one per output.
+final class FrameTicker {
+  // Touched on the main thread only.
+  private static var tickers: [TimeInterval: FrameTicker] = [:]
+
+  // Must be run on the main thread
+  static func forInterval(_ interval: TimeInterval) -> FrameTicker {
+    if let ticker = tickers[interval] {
+      return ticker
+    }
+    let ticker = FrameTicker(interval: interval)
+    tickers[interval] = ticker
+    return ticker
+  }
+
+  private let interval: TimeInterval
+  private let outputs = NSHashTable<VideoOutput>.weakObjects()
+  private var timer: Timer?
+
+  private init(interval: TimeInterval) {
+    self.interval = interval
+  }
+
+  // Must be run on the main thread
+  func add(_ output: VideoOutput) {
+    outputs.add(output)
+    if timer != nil {
+      return
+    }
+    let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+      self?.tick()
+    }
+    // `.common`, so the tick keeps running while a list scrolls.
+    RunLoop.main.add(timer, forMode: .common)
+    self.timer = timer
+  }
+
+  private func tick() {
+    let live = outputs.allObjects
+    if live.isEmpty {
+      timer?.invalidate()
+      timer = nil
+      return
+    }
+    let group = DispatchGroup()
+    let drawn = Drawn()
+    for output in live {
+      group.enter()
+      output.renderPending { didDraw in
+        if didDraw {
+          drawn.add(output)
+        }
+        group.leave()
+      }
+    }
+    // A player disposed mid-tick never answers (its worker is cancelled), so
+    // the tick also flushes after one interval; `flush` runs at most once.
+    group.notify(queue: .main) {
+      drawn.flush()
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + interval) {
+      drawn.flush()
+    }
+  }
+
+  private final class Drawn {
+    private let lock = NSLock()
+    private var outputs: [VideoOutput] = []
+
+    func add(_ output: VideoOutput) {
+      lock.lock()
+      outputs.append(output)
+      lock.unlock()
+    }
+
+    private var flushed = false
+
+    // Must be run on the main thread
+    func flush() {
+      lock.lock()
+      if flushed {
+        lock.unlock()
+        return
+      }
+      flushed = true
+      let drawn = outputs
+      outputs = []
+      lock.unlock()
+      for output in drawn {
+        output.markFrameAvailable()
+      }
+    }
   }
 }

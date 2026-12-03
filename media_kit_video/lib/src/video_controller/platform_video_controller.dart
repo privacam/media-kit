@@ -121,6 +121,13 @@ class VideoControllerConfiguration {
   /// * [vo] != gpu : `false`
   final bool? androidAttachSurfaceAfterVideoParameters;
 
+  /// iOS and macOS: when set, new frames reach Flutter at most once every
+  /// [frameIntervalMs] milliseconds, on a tick shared by every controller that
+  /// sets it; frames in between are taken without being drawn.
+  ///
+  /// Default: `null` (every frame).
+  final int? frameIntervalMs;
+
   /// {@macro video_controller_configuration}
   const VideoControllerConfiguration({
     this.vo,
@@ -130,6 +137,7 @@ class VideoControllerConfiguration {
     this.scale = 1.0,
     this.enableHardwareAcceleration = true,
     this.androidAttachSurfaceAfterVideoParameters,
+    this.frameIntervalMs,
   });
 
   /// Returns a copy of this class with the given fields replaced by the new values.
@@ -141,6 +149,7 @@ class VideoControllerConfiguration {
     int? height,
     bool? enableHardwareAcceleration,
     bool? androidAttachSurfaceAfterVideoParameters,
+    int? frameIntervalMs,
   }) =>
       VideoControllerConfiguration(
         vo: vo ?? this.vo,
@@ -153,5 +162,6 @@ class VideoControllerConfiguration {
         androidAttachSurfaceAfterVideoParameters:
             androidAttachSurfaceAfterVideoParameters ??
                 this.androidAttachSurfaceAfterVideoParameters,
+        frameIntervalMs: frameIntervalMs ?? this.frameIntervalMs,
       );
 }
